@@ -1,0 +1,44 @@
+1. Fixed Window Counter
+(a) With a limit of 100 requests per minute, a client can send 100 just before the minute ends and another 100 just after the next minute begins. Both windows stay within their limits. This burst is inherent to fixed windows because each window has a separate quota. Use a fixed window for quotas that reset at a known time, such as 1,000 requests per calendar day.
+
+(b) Two threads can both read a count of 9 under a limit of 10, both accept, and both write 10. Two requests passed, but the stored count increased by only one. A plain HashMap also does not support concurrent writes safely. Version 1 is suitable when one thread owns the limiter or when callers synchronize all access externally.
+
+(c) ConcurrentHashMap.compute() atomically reads and updates the mapping for a key. Updates to other keys in the same internal hash bin can also be held up. Version 2 is thread-safe because the window reset, limit check, and count update happen inside one atomic operation for that key.
+
+(d) A LongSupplier lets the caller choose the clock. Production can pass System::currentTimeMillis for a limiter that uses wall-clock milliseconds. A test can pass a fake clock such as clock::get backed by an AtomicLong and advance it without sleeping.
+2. Sliding Window Rate Limiters
+(a) Version 3 removes timestamps outside the trailing window, counts the remaining accepted requests, and accepts the new request only if the count is below the limit. Requests expire individually, so crossing a clock boundary does not restore the entire quota at once.
+
+(b) The log stores one timestamp per accepted request still in the window, so it can use O(limit) memory per key. A fixed-window counter stores only the window identifier and count, which is O(1) per key. Use the log when the rolling limit must be exact and the timestamp storage is affordable.
+
+(c) Version 4 estimates the rolling count as currentCount + previousCount × overlapFraction, where overlapFraction is the fraction of the previous fixed window still inside the trailing window. This assumes requests were spread roughly evenly across the previous window.
+
+(d) If previous requests were concentrated near the end of that window, more are still inside the trailing window than estimated. The estimate is too low and can admit too many requests. If they were concentrated near the start, more have expired than estimated. The estimate is too high and can reject valid requests. Use Version 4 when there are many keys and a small error is acceptable.
+3. Token Bucket and Leaky Bucket
+(a) An idle client accumulates tokens up to the bucket capacity. It can spend those tokens immediately, even if the burst exceeds a fixed or sliding window's quota. Bucket capacity sets the maximum immediate burst from a full bucket. Refill rate sets the long-term rate.
+
+(b) On each request, compute the elapsed time since the last refill, add elapsed × refillRate tokens up to capacity, and spend one token if available. A timer is unnecessary because elapsed time determines the refill. Over a short interval, requests can spend both previously saved tokens and newly earned tokens.
+
+(c) Version 6 enforces spacing between accepted requests. Idle time does not accumulate permission for an instant burst. Its configured spacing caps the accepted rate, but irregular arrivals can leave slots unused, so actual throughput can be lower. Each key stores one timestamp representing when it can next accept a request, or equivalently the last accepted time plus the required spacing. Comparing it with the current time accounts for elapsed time without a background update.
+
+(d)
+Requirement	Version and reason
+1,000 calls per calendar day, reset at midnight	V2, fixed window. Align the window to midnight in the quota's time zone.
+5 login attempts in any minute	V3, sliding log. Enforces an exact rolling 60-second quota.
+600 requests per minute per API key, small error OK	V4, sliding counter. Uses constant state per key and approximates a rolling quota.
+20 calls at once, 5 per second on average	V5, token bucket. Set capacity to 20 and refill to 5 tokens per second.
+At least 200 ms between third-party calls	V6, leaky bucket. Enforces a 200 ms minimum gap between accepted calls.
+
+
+4. Memory Management and Distributed Rate Limiting
+(a) Memory grows with the number of distinct keys ever seen, plus the state each key stores. Repeated requests for an existing key do not create new map entries. IP addresses and session IDs can create many short-lived keys, so expired clients leave entries behind indefinitely.
+
+(b) An entry can be removed once it behaves exactly like an absent entry for future requests. For the leaky bucket, that is when the next allowed time has passed. In an unsafe sweep, the sweeper reads an expired entry, a request is accepted and writes a fresh timestamp, and the sweeper deletes that fresh state. The next request then sees an absent key and can pass too early. Version 7 makes the expiry check and removal atomic per key, so it cannot delete a refresh based on a stale observation.
+
+(c) Version 8 calculates the remaining delay until the next request can pass. The HTTP response uses 429 Too Many Requests and the Retry-After header. Express the remaining delay as whole seconds rounded up, for example Retry-After: 1 for a 200 ms wait.
+
+(d) Each instance keeps separate state, so a user who hits several instances can draw from several independent quotas. Version 8 works when there is only one service instance or when the quota is intentionally per instance.
+
+(e) The shared store needs an atomic increment-and-return operation for the window counter, with expiration set atomically when the counter is created. Separate reads and writes can lose increments when two instances update the same count concurrently. Wall-clock milliseconds let instances identify the same time window, provided their clocks are synchronized. A TTL removes old window counters automatically.
+
+Every request now incurs a store operation, typically a network round trip. If tryAcquire lets the store exception propagate, the caller receives an error and no rate-limit decision is made. Production must choose in advance whether to fail open and allow requests or fail closed and deny them. Version 2's fixed-window boundary burst also returns because Version 9 still counts in fixed windows.
