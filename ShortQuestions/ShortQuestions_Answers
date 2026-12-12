@@ -1,0 +1,31 @@
+## 1. Imperative vs. declarative
+
+An imperative command tells the system what action to take, such as starting three checkout Pods on specific hosts. A declarative object describes the desired outcome, such as having three checkout replicas. `spec` stores the desired state, and `status` reports the observed state.
+
+An edge-triggered controller acts on individual events. It can miss an action if an event is lost or if it restarts without replaying missed events. It can also repeat an action if it receives the same event twice. A level-triggered controller compares current state with desired state. A later reconciliation can catch a missed change, a restart can rebuild state by listing objects, and a duplicate event has no additional effect once the desired state is reached.
+
+## 2. Why Kubernetes components use the API server
+
+For coordination through Kubernetes objects, components use the API server as a shared interface. This keeps components loosely coupled, gives them a consistent view of stored state, and centralizes access control and auditing. The tradeoff is that the API server and its backing store must handle the extra traffic.
+
+If two controllers update an object using the same `resourceVersion`, the first successful update changes the version. The other update gets `409 Conflict`. That controller must read the latest object, recompute its changes, and retry. The server checks and updates the version atomically, so clients do not need to hold a lock. If a watch revision is too old and the server returns `410 Gone`, the client relists the objects and starts a watch from the new list version.
+
+## 3. Pods, ReplicaSets, Deployments, and Services
+
+A Pod runs one or more containers. A ReplicaSet maintains the desired number of matching Pods. A Deployment manages ReplicaSets for rollouts and rollbacks. A Service gives clients a stable address and routes traffic to eligible backend Pods. Together, they run the application, replace missing Pods, and keep the application reachable as Pods change.
+
+## 4. Control plane vs. data plane
+
+The control plane stores cluster state, schedules Pods, and runs controllers. The data plane runs workloads on worker nodes and carries their traffic. If the control plane is temporarily unavailable, existing Pods and traffic usually continue working, while new scheduling and controller-driven replacements are delayed.
+
+## 5. What happens when a client creates an object?
+
+Authentication verifies the client's identity. Authorization checks whether that identity has permission to create the object. Admission control can modify the submitted object or reject it based on cluster policy. If the request passes the applicable validation and admission checks, the API server stores the object in etcd and returns a response.
+
+## 6. What is `resourceVersion`?
+
+`resourceVersion` is an opaque token that identifies a revision of an object. A client includes the version it read when sending an update. If another client has already changed the object, Kubernetes rejects the stale update with `409 Conflict`. This prevents one client from silently overwriting another client's changes.
+
+## 7. How do List and Watch work together?
+
+List returns a snapshot of the objects and a collection `resourceVersion`. Watch uses that version to stream subsequent additions, updates, and deletions. The client can update its local cache from those events. This uses less bandwidth and server work than repeatedly fetching every object.
